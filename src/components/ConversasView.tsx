@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { SelectAuto } from './SelectAuto';
 import { useGrudarNoFim } from '../utils/grudarNoFim';
 import { AlertCircle, ArrowLeft, ArrowRightLeft, Bot, Building2, CircleCheck, CircleSlash, Hand, Headset, Inbox, Layers, Lock, LockOpen, Network, Pause, Check, CheckCheck, Clock, FileText, Hash, Loader2, MessageCircle, MessageSquarePlus, Mic, Paperclip, Play, Reply, Search, SendHorizontal, Trash2, User, UserPlus, X } from 'lucide-react';
-import { ArquivoConversa, ConversaResumo, DestinoConversa, MensagemWhatsApp, createRecord, fetchDestinosConversa, fetchMidiaMensagem, fetchNumeroConversa, mudarAtendimentoConversa, encerrarConversa, descartarConversa, limparConversa, atenderConversa, marcarMensagemPrivada, apagarMensagem, pausarConversa, transferirConversa, fetchConversa, fetchOptions, fetchConversaDaAtividade, fetchConversas, responderConversa } from '../services/api';
+import { ArquivoConversa, ConversaResumo, DestinoConversa, MensagemWhatsApp, createRecord, fetchDestinosConversa, fetchMidiaMensagem, fetchNumeroConversa, mudarAtendimentoConversa, encerrarConversa, descartarConversa, limparConversa, atenderConversa, marcarMensagemPrivada, apagarMensagem, pausarConversa, transferirConversa, fetchConversa, fetchOptions, fetchConversaDaAtividade, fetchConversas, responderConversa, getRecord, updateRecord, religarConversa } from '../services/api';
 import { INPUT_CLASS, LABEL_CLASS, FIELD_CLASS, HINT_CLASS } from '../utils/formStyles';
 import { formatDateTimeBR, hojeIso, horaChegada } from '../utils/formatters';
 import { OpcaoRef } from '../types';
@@ -216,7 +216,7 @@ export const ConversasView: React.FC<Props> = ({ refreshToken, onVisto, pedido, 
   const [aberta, setAberta] = useState<string | null>(null);
   const [conversa, setConversa] = useState<Awaited<ReturnType<typeof fetchConversa>> | null>(null);
   /** Cadastro rápido em Pessoas de um número sem cadastro */
-  const [cadastrando, setCadastrando] = useState<{ telefone: string; nome: string } | null>(null);
+  const [cadastrando, setCadastrando] = useState<{ telefone: string; nome: string; editar?: CadastroAlvo } | null>(null);
   const [editandoCliente, setEditandoCliente] = useState<{
     telefone: string;
     recurso: 'pessoas' | 'pessoas_contatos';
@@ -480,9 +480,9 @@ export const ConversasView: React.FC<Props> = ({ refreshToken, onVisto, pedido, 
   /** Nome do perfil no WhatsApp, para quem não está em Pessoas */
   const perfilAberta = conversa?.nome_contato || resumoAberta?.nome_contato || null;
 
-  const aoCadastrar = async (telefone: string) => {
+  const aoCadastrar = async (telefone: string, editou: boolean) => {
     setCadastrando(null);
-    onToast('Cadastrado e ligado à conversa.');
+    onToast(editou ? 'Cadastro alterado.' : 'Cadastrado e ligado à conversa.');
     // Abrir a conversa liga as mensagens à pessoa nova (pelo telefone)
     if (telefone === aberta) await carregarConversa(telefone);
     else setAberta(telefone);
@@ -683,9 +683,13 @@ export const ConversasView: React.FC<Props> = ({ refreshToken, onVisto, pedido, 
                             ? { recurso: 'pessoas' as const, id: c.pessoa_id }
                             : null;
                         if (alvo)
-                          setEditandoCliente({ telefone: c.telefone, ...alvo, nomeAtual: c.contato_nome ? `${c.contato_nome} (${c.nome})` : (c.nome as string), perfil: c.nome_contato });
+                          setCadastrando({
+                            telefone: c.telefone,
+                            nome: '',
+                            editar: { ...alvo, nomeAtual: c.contato_nome ? `${c.contato_nome} (${c.nome})` : (c.nome as string), perfil: c.nome_contato },
+                          });
                       }}
-                      title="Trocar o cliente deste número"
+                      title="Alterar o cadastro deste número"
                       className="w-9 h-9 rounded-full bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 hover:ring-2 hover:ring-blue-400 flex items-center justify-center shrink-0 font-semibold text-xs cursor-pointer"
                     >
                       {(c.contato_nome || c.nome).charAt(0).toUpperCase()}
@@ -1408,7 +1412,18 @@ export const ConversasView: React.FC<Props> = ({ refreshToken, onVisto, pedido, 
         />
       )}
 
-      {cadastrando && <CadastroRapido {...cadastrando} onFechar={() => setCadastrando(null)} onCadastrado={() => aoCadastrar(cadastrando.telefone)} />}
+      {cadastrando && (
+        <CadastroRapido
+          {...cadastrando}
+          onFechar={() => setCadastrando(null)}
+          onCadastrado={() => aoCadastrar(cadastrando.telefone, !!cadastrando.editar)}
+          onTrocarCliente={() => {
+            const { telefone, editar } = cadastrando;
+            setCadastrando(null);
+            if (editar) setEditandoCliente({ telefone, recurso: editar.recurso, id: editar.id, nomeAtual: editar.nomeAtual, perfil: editar.perfil });
+          }}
+        />
+      )}
       {editandoCliente && (
         <ClienteConversa
           {...editandoCliente}
@@ -1540,15 +1555,25 @@ const NovaConversa: React.FC<{ onFechar: () => void; onEscolher: (d: DestinoConv
   );
 };
 
-/** Cadastro rápido em Pessoas de quem mandou mensagem e ainda não está cadastrado */
-const CadastroRapido: React.FC<{ telefone: string; nome: string; onFechar: () => void; onCadastrado: () => void }> = ({
-  telefone,
-  nome: nomeInicial,
-  onFechar,
-  onCadastrado,
-}) => {
+/** Cadastro que já tem o número (o contato, senão a pessoa) */
+type CadastroAlvo = { recurso: 'pessoas' | 'pessoas_contatos'; id: number; nomeAtual: string; perfil: string | null };
+
+/**
+ * Cadastro rápido em Pessoas de quem mandou mensagem e ainda não está cadastrado.
+ * Com `editar`, a mesma tela altera o cadastro que já tem o número (clique no avatar).
+ */
+const CadastroRapido: React.FC<{
+  telefone: string;
+  nome: string;
+  editar?: CadastroAlvo;
+  onFechar: () => void;
+  onCadastrado: () => void;
+  onTrocarCliente: () => void;
+}> = ({ telefone, nome: nomeInicial, editar, onFechar, onCadastrado, onTrocarCliente }) => {
   /** Novo cliente ou contato de uma pessoa que já existe */
-  const [modo, setModo] = useState<'pessoa' | 'contato'>('pessoa');
+  const [modo, setModo] = useState<'pessoa' | 'contato'>(editar?.recurso === 'pessoas_contatos' ? 'contato' : 'pessoa');
+  /** Alterando: espera o cadastro carregar antes de mostrar os campos */
+  const [carregado, setCarregado] = useState(!editar);
   const [nome, setNome] = useState(nomeInicial);
   const [fone, setFone] = useState(telefoneCadastro(telefone));
   const [email, setEmail] = useState('');
@@ -1567,12 +1592,46 @@ const CadastroRapido: React.FC<{ telefone: string; nome: string; onFechar: () =>
   const [erro, setErro] = useState<string | null>(null);
   const campo = `${INPUT_CLASS} w-full`;
 
+  useEffect(() => {
+    if (!editar) return;
+    getRecord(editar.recurso, editar.id)
+      .then((r) => {
+        const txt = (v: unknown) => (v == null ? '' : String(v));
+        setNome(txt(r.nome));
+        setFone(txt(r.whatsapp) || txt(r.celular) || telefoneCadastro(telefone));
+        setEmail(txt(r.email));
+        setPessoaId(txt(r.pessoa_id));
+        setCargo(txt(r.cargo));
+        setDepartamento(txt(r.departamento));
+        setCarregado(true);
+      })
+      .catch((err) => setErro(err.message));
+  }, [editar, telefone]);
+
   const salvar = async (e: React.FormEvent) => {
     e.preventDefault();
     setSalvando(true);
     setErro(null);
     try {
-      if (modo === 'pessoa') {
+      if (editar) {
+        if (modo === 'contato' && !pessoaId) throw new Error('Escolha a pessoa (empresa-cliente) do contato.');
+        await updateRecord(
+          editar.recurso,
+          editar.id,
+          modo === 'pessoa'
+            ? { nome: nome.trim(), whatsapp: fone.trim(), email: email.trim() || null }
+            : {
+                pessoa_id: pessoaId,
+                nome: nome.trim(),
+                whatsapp: fone.trim(),
+                email: email.trim() || null,
+                cargo: cargo.trim() || null,
+                departamento: departamento.trim() || null,
+              },
+        );
+        // O número ou a pessoa do contato podem ter mudado: a conversa segue o dono do número
+        await religarConversa(telefone);
+      } else if (modo === 'pessoa') {
         await createRecord('pessoas', { nome: nome.trim(), whatsapp: fone.trim(), email: email.trim() || null, ativo: true });
       } else {
         if (!pessoaId) throw new Error('Escolha a pessoa (empresa-cliente) do contato.');
@@ -1599,16 +1658,24 @@ const CadastroRapido: React.FC<{ telefone: string; nome: string; onFechar: () =>
       <form onSubmit={salvar} role="dialog" aria-modal="true" className="relative w-full max-w-md bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-2xl shadow-2xl z-10">
         <div className="px-5 py-4 border-b border-stone-200 dark:border-stone-800 flex items-center justify-between gap-3">
           <div className="min-w-0">
-            <h3 className="text-base font-bold text-stone-900 dark:text-stone-100">Cadastrar este número</h3>
+            <h3 className="text-base font-bold text-stone-900 dark:text-stone-100">{editar ? 'Cadastro deste número' : 'Cadastrar este número'}</h3>
             <p className="text-[11px] text-stone-500 dark:text-stone-400">
-              {modo === 'pessoa' ? 'Novo cliente em Pessoas.' : 'Contato de uma pessoa que já está cadastrada (ex.: o comprador de um cliente).'}
+              {editar
+                ? modo === 'pessoa' ? 'Cliente em Pessoas.' : 'Contato de uma pessoa cadastrada.'
+                : modo === 'pessoa' ? 'Novo cliente em Pessoas.' : 'Contato de uma pessoa que já está cadastrada (ex.: o comprador de um cliente).'}
             </p>
           </div>
           <button type="button" onClick={onFechar} title="Fechar" className="p-1.5 rounded-lg text-stone-400 hover:text-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer">
             <X className="w-4 h-4" />
           </button>
         </div>
+        {!carregado ? (
+          <div className="p-8 flex justify-center">
+            {erro ? <AvisoErro mensagem={erro} onFechar={() => setErro(null)} /> : <Loader2 className="w-5 h-5 animate-spin text-stone-400" />}
+          </div>
+        ) : (
         <div className="p-5 space-y-4">
+          {!editar && (
           <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-stone-100 dark:bg-stone-800">
             {(
               [
@@ -1629,6 +1696,7 @@ const CadastroRapido: React.FC<{ telefone: string; nome: string; onFechar: () =>
               </button>
             ))}
           </div>
+          )}
           {modo === 'contato' && (
             <div className={FIELD_CLASS}>
               <label htmlFor="cad-pessoa" className={LABEL_CLASS}>Pessoa (empresa-cliente)</label>
@@ -1642,7 +1710,7 @@ const CadastroRapido: React.FC<{ telefone: string; nome: string; onFechar: () =>
           <div className={FIELD_CLASS}>
             <label htmlFor="cad-nome" className={LABEL_CLASS}>{modo === 'pessoa' ? 'Nome' : 'Nome do contato'}</label>
             <input id="cad-nome" autoFocus required maxLength={255} value={nome} onChange={(e) => setNome(e.target.value)} onFocus={(e) => e.target.select()} className={campo} />
-            {nomeInicial && <span className={HINT_CLASS}>Sugerido pelo nome do perfil no WhatsApp</span>}
+            {nomeInicial && !editar && <span className={HINT_CLASS}>Sugerido pelo nome do perfil no WhatsApp</span>}
           </div>
           <div className={FIELD_CLASS}>
             <label htmlFor="cad-fone" className={LABEL_CLASS}>WhatsApp</label>
@@ -1666,13 +1734,26 @@ const CadastroRapido: React.FC<{ telefone: string; nome: string; onFechar: () =>
           </div>
           {erro && <AvisoErro mensagem={erro} onFechar={() => setErro(null)} />}
         </div>
+        )}
         <div className="px-5 py-3 border-t border-stone-200 dark:border-stone-800 flex justify-end gap-2.5 bg-stone-50 dark:bg-stone-950/40 rounded-b-2xl">
+          {editar && (
+            <button
+              type="button"
+              onClick={onTrocarCliente}
+              disabled={salvando}
+              title="O número sai deste cadastro e passa para outro cliente, com a conversa"
+              className="mr-auto flex items-center gap-1.5 px-3 py-2.5 rounded-lg text-xs font-semibold text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer disabled:opacity-40"
+            >
+              <ArrowRightLeft className="w-4 h-4" />
+              Trocar cliente
+            </button>
+          )}
           <button type="button" onClick={onFechar} disabled={salvando} className="px-4 py-2.5 rounded-lg text-xs font-semibold text-stone-600 dark:text-stone-300 border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer disabled:opacity-40">
             Cancelar
           </button>
-          <button type="submit" disabled={salvando} className="flex items-center gap-2 px-4 py-2.5 rounded-lg text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 cursor-pointer disabled:opacity-50">
-            {salvando ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserPlus className="w-4 h-4" />}
-            Cadastrar
+          <button type="submit" disabled={salvando || !carregado} className="flex items-center gap-2 px-4 py-2.5 rounded-lg text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 cursor-pointer disabled:opacity-50">
+            {salvando ? <Loader2 className="w-4 h-4 animate-spin" /> : editar ? <Check className="w-4 h-4" /> : <UserPlus className="w-4 h-4" />}
+            {editar ? 'Salvar' : 'Cadastrar'}
           </button>
         </div>
       </form>

@@ -2,6 +2,10 @@
 
 Mais recente primeiro. PATCH a cada envio ao GitHub; MAJOR/MINOR só quando pedido.
 
+## 0.0.9 — 2026-12-03
+
+- Conversas: clicar no avatar de quem já tem cadastro abre a mesma tela do "Cadastrar", com os dados atuais, para alterar nome, WhatsApp e e-mail (e, no contato de um cliente, a empresa, o cargo e o departamento). A conversa segue o dono do número depois de salvar; "Trocar cliente" fica num botão no rodapé.
+
 ## 0.0.8 — 2026-11-27
 
 - Ligação entre usuários: quem liga ouve o som de linha chamando ("tuuu" de 425 Hz por 1 s, a cada 5 s) até atenderem; quem recebe continua com o trinado de telefone.
